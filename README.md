@@ -1,9 +1,7 @@
-# FedCluster com Flower: aprendizado federado com clusters para detectar anomalias em logs
+# Aprendizado federado de SLMs com clusters para detectar anomalias em logs
 
-Modelos de linguagem pequenos (SmolLM-135M) ajustados com LoRA, de forma federada, para detectar anomalias em janelas
-de log. Os clientes podem vir de sistemas diferentes (por exemplo BGL, Thunderbird e HDFS), e um modelo único para
-todos piora a detecção. A proposta descobre esses grupos sozinha e treina um modelo por grupo, sem que nenhum cliente
-compartilhe os seus logs.
+Modelos de linguagem pequenos (SLMs) ajustados com LoRA, de forma federada, para detectar anomalias em janelas
+de log. Em logs, os clientes podem vir de sistemas diferentes (por exemplo BGL, Thunderbird e HDFS) ou até com divisões não-IID dentro do mesmo sistema, e um modelo único para todos piora a detecção. A proposta descobre esses grupos sozinha e treina um modelo por grupo, que possui também possui suas próprias técnicas de decisão e limiar personalizadas, sem que nenhum cliente compartilhe os seus logs.
 
 ## Como funciona
 
@@ -11,32 +9,14 @@ compartilhe os seus logs.
    rotuladas. Todos começam do mesmo adaptador LoRA.
 2. **Round 1: clusterização.** Todos treinam a partir do adaptador inicial. O servidor compara as atualizações das
    matrizes B do LoRA (similaridade de cosseno), agrupa os clientes (agrupamento hierárquico, k de 2 a 6 pela maior
-   silhueta) e **só separa em clusters se a maior silhueta for ≥ 0,58**. Abaixo disso não há estrutura, e todos ficam
-   num cluster só (equivale ao FedAvg).
+   silhueta) e faz a separação em clusters se for necessário.
 3. **Rounds seguintes.** Cada cliente treina a partir do modelo do seu cluster, e o servidor faz a média (FedAvg)
    dentro de cada cluster. A taxa de aprendizado cai de 1e-3 a 1e-5 em forma de cosseno.
 4. **Decisão de cada cluster.** Cada janela recebe 5 notas de anomalia, a partir da previsão do próximo token
    (erro top-1, perda média, média das 10 maiores perdas, perda da pior linha e erro da pior linha). As notas são
-   combinadas por uma regressão logística ajustada de forma federada: padronização comum, um modelo por cliente com as
+   combinadas por uma regressão logística ajustada de forma federada, padronização comum, um modelo por cliente com as
    suas anomalias rotuladas e média dos pesos. O limiar maximiza o F1 esperado com 1% de anomalias, medido nas normais
    de calibração e nas anomalias rotuladas.
-
-### O que muda com o Flower
-
-O método é o mesmo de `proposta_final/`. Só a comunicação entre servidor e clientes no treino passa a usar o
-[Flower](https://flower.ai) (simulação com Ray). A decisão de cada cluster e a avaliação continuam fora do Flower.
-
-| Arquivo | Papel |
-|---|---|
-| `client.py` | cliente do Flower (`LLMClient`, um `NumPyClient`): recebe na criação a configuração fixa (pasta, modelo, passos, batch, semente) e, a cada round, os pesos do seu cluster, o número do round e a taxa de aprendizado; treina com os seus dados (`train_client`) e devolve os pesos treinados e as métricas do round (perda, tempo de treino, pico de memória da GPU). `get_client_app` monta o `ClientApp` |
-| `server.py` | servidor do Flower: estratégia `FedCluster` (derivada da `FedAvg`), que envia a cada cliente o modelo do seu cluster, agrupa os clientes no round 1 e faz a média dentro de cada cluster; `get_server_app` monta o `ServerApp` e a configuração de cada round enviada aos clientes (número do round e taxa de aprendizado). As métricas dos clientes vão para `client_metrics.csv` |
-| `federated_training.py` | round 0 (clientes e adapter inicial), simulação do Flower (`run_simulation`) e decisão de cada cluster |
-| `federated_evaluation.py` | avaliação de cada cluster no teste dos datasets dos seus clientes |
-| `utils.py` | funções gerais: divisão dos dados, treino local e pesos do LoRA (`get_parameters`/`set_parameters`), servidor (clusterização e gravação do modelo de cada cluster; a média dentro de cada cluster usa o `aggregate` da FedAvg do Flower), notas de anomalia, decisão federada e métricas |
-
-Os pesos trafegam como uma lista de arrays numpy, na ordem alfabética dos nomes das matrizes do LoRA. As saídas em
-`fl-results/<sim_name>/` são as mesmas da versão sem Flower, menos os adaptadores de cada cliente por round
-(`round_<r>/client_<c>/`): os pesos treinados vão direto do cliente para o servidor, sem passar pelo disco.
 
 ## Como rodar
 
@@ -50,10 +30,26 @@ pip install -r requirements.txt
 
 ### Dados
 
-Os scripts esperam cada dataset já preparado numa pasta com:
+Rode a partir da raiz do projeto, com o ambiente ativado (o download usa `wget`, `tar` e `unzip`):
 
-- `tokenized/`: `DatasetDict` do Hugging Face com o split `train` (só janelas normais, já tokenizadas, coluna `text`);
-- `val.csv` e `test.csv`: colunas `Content` (janela de log, linhas separadas por ` ;-; `) e `Label` (0 normal, 1 anomalia).
+```bash
+python -m dataset.prepare --datasets bgl_iid,thunderbird_iid,hdfs --dataset_root ../../.dataset_logs
+```
+
+Se o comando for interrompido, apague os arquivos incompletos em `<dataset_root>/` antes de rodar de novo.
+
+#### Parâmetros principais
+
+- `--datasets`: nomes separados por vírgula, ou `all` para todos (padrão `all`). Opções:
+  - `hdfs`, `bgl_iid`, `thunderbird_iid`: divisão aleatória entre treino, validação e teste;
+  - `bgl`, `thunderbird`: divisão em ordem cronológica;
+  - `thunderbird_role`, `thunderbird_time`: não-IID, com uma subpasta por grupo (`an`, `bn`, `cn`, `dn`, `en` e `t0` a
+    `t4`). No treinamento, passe cada subpasta separadamente, por exemplo `../../.dataset_logs/thunderbird_role/an`.
+- `--dataset_root`: pasta onde os dados são salvos (padrão `~/.dataset_logs`).
+- `--raw_root`: pasta com os logs brutos, se já estiverem baixados em outro lugar (padrão: a mesma de `--dataset_root`).
+- `--tokenizer`: tokenizador do Hugging Face (padrão `HuggingFaceTB/SmolLM-135M`); use o mesmo modelo de `--model_name`
+  no treinamento.
+- `--from_stage window --force`: refaz os dados a partir dos logs já baixados, sobrescrevendo os anteriores.
 
 ### Treinamento federado
 

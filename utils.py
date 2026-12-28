@@ -348,11 +348,11 @@ def fit_decision(scores):
 
     """
     Decisão de um cluster, a partir das notas dos seus clientes.
-    Cada cliente compartilha só estatísticas e notas, nunca as janelas:
-        1. padronização comum: média e desvio das notas das normais de treino;
+    Cada cliente compartilha só estatísticas e notas, nunca as janelas
+        1. padronização comum: média e desvio das notas das normais de treino
         2. cada cliente ajusta uma regressão logística: suas normais de treino x suas anomalias
-           rotuladas, o servidor faz a média dos pesos e do intercepto -> nota combinada;
-        3. Limiar (threshold): F1 esperado com 1% de anomalias.
+           rotuladas, o servidor faz a média dos pesos e do intercepto -> nota combinada
+        3. Limiar (threshold): F1 esperado com 1% de anomalias
     """
 
     clients = sorted(scores["cliente"].unique())
