@@ -1,0 +1,12 @@
+torch==2.5.1
+transformers==4.46.3
+peft==0.14.0
+bitsandbytes==0.45.1
+accelerate==1.15.0
+datasets==3.1.0
+safetensors==0.8.0
+pandas==2.2.3
+numpy==1.26.4
+scipy==1.15.3
+scikit-learn==1.6.1
+flwr[simulation]==1.15.2 
